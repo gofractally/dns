@@ -1,0 +1,61 @@
+{
+  "format": "units-v1",
+  "name": "DNS",
+  "units": [
+    {
+      "role": "library",
+      "name": "dns-core",
+      "root": "rust/dns-core",
+      "dependencies": [
+        "psio",
+        "psibase",
+        "psibase_service",
+        "psibase_macros",
+        "serde"
+      ]
+    },
+    {
+      "role": "service",
+      "name": "dns",
+      "root": "rust/dns",
+      "dependencies": [
+        "psio",
+        "psibase",
+        "psibase_service",
+        "psibase_macros",
+        "serde",
+        "dns-core"
+      ]
+    },
+    {
+      "name": "dns-reader",
+      "root": "rust/query",
+      "role": "query",
+      "dependencies": [
+        "psio",
+        "psibase",
+        "psibase_service",
+        "psibase_macros",
+        "serde",
+        "dns-core",
+        "dns"
+      ]
+    },
+    {
+      "name": "dns-client",
+      "root": "rust/client",
+      "role": "plugin",
+      "dependencies": [
+        "psio",
+        "psibase",
+        "psibase_service",
+        "psibase_macros",
+        "serde",
+        "dns-core",
+        "psibase_client_plugin"
+      ]
+    }
+  ],
+  "entry": "ui/main.ts",
+  "web": {}
+}

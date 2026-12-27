@@ -1,0 +1,77 @@
+import { resolve, dirname, join } from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { mkdir, writeFile } from "node:fs/promises";
+import process from "node:process";
+
+const sdk = process.env.CLPSI_PSIDE_SDK;
+if (!sdk?.startsWith("/")) throw Error("Set CLPSI_PSIDE_SDK to your installed PsiDE SDK");
+if (!process.argv[2]) throw Error("Choose a new output directory outside the project");
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const out = resolve(process.argv[2]);
+if (out === root || out.startsWith(root + "/")) throw Error("Keep host output outside the source tree");
+const load = (path: string) => import(pathToFileURL(join(sdk, path + ".mjs")).href);
+const { readTree } = await load("host");
+const { checkPinned } = await load("pinned");
+const project = await readTree(root);
+if (!(await checkPinned(project))) throw Error("Missing SDK lock");
+const { unitDriver } = await load("network/unit-driver");
+const { unitPlan } = await load("network/units");
+const { generateBindingSchemas } = await load("network/cargo-schema");
+const { optimizeService } = await load("network/cargo-opt");
+const { embedSchemas, verifySchemas } = await load("network/schema");
+const app = JSON.parse(new TextDecoder().decode(project.get("pside.json")));
+const unit = app.units.find((u: { name: string }) => u.name === "dns");
+app.units = [
+  ...app.units.filter((u: { role: string }) => ["library", "service"].includes(u.role)),
+  {
+    role: "query",
+    name: "x-dns",
+    root: "rust/x-dns",
+    dependencies: [...unit.dependencies, "dns"],
+  },
+];
+const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value) + "\n");
+project.set("pside.json", encode(app));
+const { driver, graph } = await unitDriver(project, console.log, {
+  recipe: { name: "release", optLevel: "1" },
+});
+const plan = unitPlan(project, graph);
+for (const { name, root, entry, externs, files } of plan) {
+  for (const file of files) driver.fs.writeFile(driver.root + "/" + file, project.get(file));
+  driver.units.set(name, {
+    root,
+    entry,
+    externs,
+    types: ["rlib"],
+    package: { description: name },
+    cfg: [],
+  });
+  await driver.compile(name, "rlib");
+}
+const raw = await driver.helper(
+  "reflect_x_dns",
+  `
+use application::service_wasm_interface::psibase::ToServiceSchema;
+type Service = application::service_wasm_interface::Wrapper;
+#[no_mangle]
+pub extern "C" fn pside_schema(_:u32)->u64 {
+    let bytes = psio::to_ijson(&Service::schema()).into_bytes();
+    let data = Box::leak(bytes.into_boxed_slice());
+    ((data.len() as u64)<<32)|(data.as_ptr() as u64)
+}
+`,
+  { application: "@x-dns", psio: plan.at(-1).externs.psio },
+);
+const schemas = await generateBindingSchemas(driver.tools.schema(raw), ["x-dns"]);
+const schema = JSON.parse(new TextDecoder().decode(schemas.get("x-dns")));
+if (Object.keys(schema.actions).join(",") !== "serveSys")
+  throw Error("Expected the isolated HTTP service");
+const info = encode({ flags: ["isPrivileged"], server: "x-dns", schema });
+const metadata = new Map([["service.schema.json", info]]);
+const code = driver.tools.finish(await optimizeService(await driver.service("x-dns"), driver.optLevel));
+const wasm = embedSchemas(code, metadata);
+verifySchemas(wasm, metadata);
+await mkdir(out);
+await writeFile(join(out, "x-dns.wasm"), wasm);
+await writeFile(join(out, "x-dns.json"), info);
+console.log("Built x-dns", wasm.length, "bytes");
