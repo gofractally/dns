@@ -1,0 +1,18 @@
+[package]
+name = "dns-reader"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio = "*"
+psibase = "*"
+psibase_service = "*"
+psibase_macros = "*"
+serde = "*"
+dns-core = { path = "../dns-core" }
+dns = { path = "../dns" }

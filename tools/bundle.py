@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 import re
 import sys
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.9 and 3.10
+    import tomli as tomllib
 
 sys.dont_write_bytecode = True
 from stage import WASM_HEADER, archive, encode, host_packages, read_file
@@ -32,14 +36,16 @@ def application(root):
     # psidk verify is the authority for the build. Check its identity and shape
     # here so the source folder or another app cannot be bundled by mistake.
     deployment = json.loads(files["psibase.json"])
+    source = tomllib.loads(files["source/app.toml"].decode("utf-8"))
     if (deployment["account"] != "dns" or
             deployment["code"] != {"server/dns.wasm": "", "server/dns-query.wasm": "+1"} or
-            json.loads(files["source/psibase.json"])["account"] != "dns"):
+            source.get("account") != "dns" or
+            not all(isinstance(source.get(role), dict) for role in ("service", "query", "plugin"))):
         raise ValueError("Expected the DNS app and its dns+1 query")
     for name in [*deployment["code"], "client/client-plugin.wasm"]:
         if not files[name].startswith(WASM_HEADER):
             raise ValueError(f"Missing Wasm in {name}")
-    for path in ("site/index.html", "source/pside.json", "source/native/dns.rs",
+    for path in ("site/index.html", "source/native/dns.rs",
                  "source/native/dns_manager.rs", "source/native/host_admin.rs",
                  "source/native/route.rs.inc", "source/native/admin.html",
                  "source/tools/stage.py", "source/rust/x-dns/src/lib.rs", "source/tools/x-dns.mts"):

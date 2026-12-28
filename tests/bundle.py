@@ -96,6 +96,15 @@ class Bundle(unittest.TestCase):
             z.writestr("data/x-admin/script.js", "unexpected")
         self.command("stage.py", stock, cli, host, self.root/"modified", fail=True)
 
+    def test_reject_wrong_source_account_or_missing_query(self):
+        manifest = self.app / "source/app.toml"
+        original = manifest.read_text(encoding="utf-8")
+        for key, other in [('account = "dns"', 'account = "other"'), ('[query]', '[other]')]:
+            with self.subTest(key=key):
+                self.assertIn(key, original)
+                manifest.write_text(original.replace(key, other), encoding="utf-8")
+                self.build(fail=True)
+
     def test_reject_mismatched_input(self):
         config = self.host/"x-dns.json"
         original = config.read_bytes()

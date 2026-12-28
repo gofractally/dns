@@ -15,31 +15,42 @@ The native worker calls only local `x-dns.answer(owner, zone, tcp, packet)` with
 
 ## Build and test
 
-This repository targets [Psibase `becb3265`](https://github.com/gofractally/psibase/tree/becb3265e6d1c9854b3ae8d80a005c6088356b3d) and the [PsiSDK v0.2.0-preview release](https://github.com/gofractally/psisdk/releases/tag/v0.2.0-preview). Use its `psidk` for your OS and the `units` profile pinned by [pside.lock](pside.lock). Check the release checksums. From this checkout, with the extracted `psidk` on your path, run
+This checkout targets [Psibase `becb3265`](https://github.com/gofractally/psibase/tree/becb3265e6d1c9854b3ae8d80a005c6088356b3d). Use the [PsiSDK](https://github.com/gofractally/psisdk) build that provides the **units** profile and Files handle in [pside.lock](pside.lock). The command `psidk install --sdk units --dest /path/to/PsiSDK` installs a kit. For an offline installation, add `--offline /path/to/matching-packs`. An installation with a different lock cannot reproduce these artifacts.
+
+From the project root, point `PSIDK_HOME` at the matching installed kit. Keep this shell open so later steps can use its output directory.
 
 ```sh
 set -eu
+export PSIDK_HOME=/absolute/path/to/PsiSDK
 out=$(mktemp -d)
-psidk install --sdk units --dest "$out/sdk"
-"$out/sdk/psidk" build . --profile release --clean --out "$out/app"
-"$out/sdk/psidk" verify "$out/app" --profile release
-"$out/sdk/psidk" test . --browser chromium
+"$PSIDK_HOME/psidk" deps check .
+"$PSIDK_HOME/psidk" build . --release --clean --out "$out/app"
+"$PSIDK_HOME/psidk" verify "$out/app" --profile release --report json > "$out/verification.json"
 python3 -B tests/delegation.py
 ```
 
-The app build includes the service, PQL query, client plugin and site. The browser tests can also run in the PsiDE Tests panel. The delegation fixtures use no network.
+Open this folder in PsiDE and choose **Tests** → **Run all**, or run `"$PSIDK_HOME/psidk" test . --browser chromium`. Both use [tests/suite.json](tests/suite.json). The CLI uses a temporary local test site. The browser checks and recorded delegation fixtures require no live chain or registrar. The release contains the DNS service, query service, client plugin and site.
 
-### Build the DNS-enabled node
+### Build and verify the optional host package
 
-You need Git, Rust with Cargo, Python 3.9+, Node.js with TypeScript stripping (tested with 25.9), BIND `dig` and the matching stock Psibase CLI and packages. See [stock build inputs](native/README.md). Set `PSIBASE_SRC` to the checkout of the pin with its pinned `external/psio` checkout, and `PSIBASE_PREFIX` to the stock prefix. Keep the same `out` directory as above.
+The host package needs Python 3.11+ (or Python 3.9–3.10 with `tomli`) and Node.js with TypeScript stripping. The following commands use only local inputs and leave network listeners off.
 
 ```sh
-curl -fLsS https://github.com/gofractally/psisdk/releases/download/v0.2.0-preview/units.json -o "$out/units.json"
-python3 tools/units.py "$out/sdk" "$out/units.json" "$out/units"
+python3 -B tools/units.py "$PSIDK_HOME" "$out/units"
 export CLPSI_PSIDE_SDK="$out/units"
-node tools/x-dns.mts "$out/service"
+node --experimental-strip-types tools/x-dns.mts "$out/service"
+node --experimental-strip-types tests/plugin.mts "$PSIDK_HOME/ide" "$out/app"
 python3 -B tests/bundle.py "$out/app" "$out/service"
-python3 tools/bundle.py "$out/app" "$out/service" "$out/DNS.zip"
+python3 -B tools/bundle.py "$out/app" "$out/service" "$out/DNS.zip"
+```
+
+`tools/units.py` checks the installed inventory digest, the SDK in `pside.lock` and every compiler input. When upgrading the SDK, review the installed inventory and update `MANIFEST` in the script alongside the lock. The host compiler reads `rust/x-dns/Cargo.toml` as a separate service target. Only the host package declares its privileged flag.
+
+### Build and test a DNS-enabled node
+
+The following integration tests **start a disposable node and bind local ports**. This requires Git, Rust with Cargo, BIND `dig` and the matching stock Psibase CLI and packages. See [stock build inputs](native/README.md). Set `PSIBASE_SRC` to the pinned Psibase checkout with its corresponding `external/psio` checkout, and `PSIBASE_PREFIX` to the stock prefix.
+
+```sh
 unzip -q "$out/DNS.zip" -d "$out/release"
 python3 native/build.py "$PSIBASE_SRC" "$out/native"
 python3 tools/stage.py --admin-link "$PSIBASE_PREFIX" "$out/native/bin/psinode-rs" "$out/release/host" "$out/host"
@@ -47,7 +58,7 @@ python3 -B tests/admin.py "$out/host"
 python3 -B tests/integration.py --admin "$out/release/app" "$out/host" "$out/units"
 ```
 
-`tools/units.py` checks the release manifest digest and all compiler inputs before use. The host build uses the same locked libraries as the app. `native/build.py` checks both Git revisions, adds the subsystem to a temporary checkout, runs its Rust tests and builds the executable. It accepts `--release` for optimized native code and `--offline` when Cargo inputs are cached. Staging creates a new prefix with `XDns` and `XDnsHost`. The optional `--admin-link` builds a local variant of the staged XAdmin package with a fixed **Host components** link, new package version, digest and Files CID. It preserves the original admin service Wasm and login policy. No component scripts are injected. The stock checkout and the installed prefix stay unchanged.
+`native/build.py` checks both Git revisions, adds the subsystem to a temporary checkout, runs its Rust tests and builds the executable. It accepts `--release` for optimized native code and `--offline` when Cargo inputs are cached. Staging creates a new prefix with `XDns` and `XDnsHost`. The optional `--admin-link` builds a local variant of the staged XAdmin package with a fixed **Host components** link, new package version, digest and Files CID. It preserves the original admin service Wasm and login policy. No component scripts are injected. The stock checkout and the installed prefix stay unchanged.
 
 The integration test creates a private Rust producer, a Unix socket, temporary signing keys and a loopback high port. It boots the stock consensus packages, signs the Files upload and deployment, then registers the generated service schema with Packages for the text input of `psibase push`. It checks typed client actions, live binary PQL, owner and stale-write rejection, record changes and deletion, overlapping zones, DNS errors, TCP framing, truncation and shutdown. It uses `lsof` to check the producer's sockets and `curl` to check the site when available.
 

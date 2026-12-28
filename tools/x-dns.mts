@@ -13,34 +13,30 @@ const load = (path: string) => import(pathToFileURL(join(sdk, path + ".mjs")).hr
 const { checkPinned } = await load("network/pinned");
 const project = new Map<string, Uint8Array>();
 for (const file of [
-  "pside.json", "pside.lock", "psibase.json",
+  "pside.lock",
+  "rust/dns-core/Cargo.toml", "rust/dns/Cargo.toml", "rust/x-dns/Cargo.toml",
   "rust/dns-core/src/lib.rs", "rust/dns/src/lib.rs",
   "rust/x-dns/src/lib.rs", "rust/x-dns/src/wire.rs",
 ]) project.set(file, await readFile(join(root, file)));
+// The host service has its own target. Keep it out of the consensus
+// application folder and use the same manifest planner for its local crates.
+project.set("app.toml", new TextEncoder().encode(
+  'account = "x-dns"\n[service]\nsource = "rust/x-dns"\n',
+));
 if (!(await checkPinned(project))) throw Error("Missing SDK lock");
 const { unitDriver } = await load("network/unit-driver");
 const { unitPlan } = await load("network/units");
 const { generateBindingSchemas } = await load("network/cargo-schema");
 const { optimizeService } = await load("network/cargo-opt");
 const { embedSchemas, verifySchemas } = await load("network/schema");
-const app = JSON.parse(new TextDecoder().decode(project.get("pside.json")));
-const unit = app.units.find((u: { name: string }) => u.name === "dns");
-app.units = [
-  ...app.units.filter((u: { role: string }) => ["library", "service"].includes(u.role)),
-  {
-    role: "query",
-    name: "x-dns",
-    root: "rust/x-dns",
-    dependencies: [...unit.dependencies, "dns"],
-  },
-];
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value) + "\n");
-project.set("pside.json", encode(app));
 const { driver, graph } = await unitDriver(project, console.log, {
   recipe: { name: "release", optLevel: "1" },
 });
 const plan = unitPlan(project, graph);
-for (const { name, root, entry, externs, files } of plan) {
+const target = plan.at(-1);
+if (target?.name !== "x-dns" || target.role !== "service") throw Error("Wrong host service target");
+for (const { name, root, entry, externs, files, cfg } of plan) {
   for (const file of files) driver.fs.writeFile(driver.root + "/" + file, project.get(file));
   driver.units.set(name, {
     root,
@@ -48,7 +44,7 @@ for (const { name, root, entry, externs, files } of plan) {
     externs,
     types: ["rlib"],
     package: { description: name },
-    cfg: [],
+    cfg,
   });
   await driver.compile(name, "rlib");
 }
@@ -64,11 +60,11 @@ pub extern "C" fn pside_schema(_:u32)->u64 {
     ((data.len() as u64)<<32)|(data.as_ptr() as u64)
 }
 `,
-  { application: "@x-dns", psio: plan.at(-1).externs.psio },
+  { application: "@x-dns", psio: target.externs.psio },
 );
 const schemas = await generateBindingSchemas(driver.tools.schema(raw), ["x-dns"]);
 const schema = JSON.parse(new TextDecoder().decode(schemas.get("x-dns")));
-if (Object.keys(schema.actions).join(",") !== "answer")
+if (schema.service !== "x-dns" || Object.keys(schema.actions).join(",") !== "answer")
   throw Error("Expected the host-only DNS action");
 // XAdmin treats an absent HTTP server as an optional string, not a null value.
 const info = encode({ flags: ["isPrivileged"], schema });

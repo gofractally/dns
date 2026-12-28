@@ -5,16 +5,25 @@ from pathlib import Path
 import shutil
 import sys
 
-# gofractally/psisdk v0.2.0-preview, units.json
-MANIFEST = "d23b000a906d0d10cdd501b9c4645e9da8036af82cc26aef7e56ddd287ce566f"
+# The installed profile includes its complete inventory and shared aliases.
+# Pin this before following paths into the installed SDK. The Rust compiler
+# independently checks the application lock before compiling.
+MANIFEST = "551d44717166a315658f13c72aadb3e4569a95e7b3db540c331faaba053bc1ba"
 
 
-def materialize(sdk, manifest, target):
-    data = manifest.read_bytes()
-    if hashlib.sha256(data).hexdigest() != MANIFEST:
-        raise ValueError("Expected units.json from psidk v0.2.0-preview")
+def materialize(sdk, target):
+    lock = json.loads((Path(__file__).resolve().parents[1]/"pside.lock").read_bytes())
+    for manifest in sdk.glob("profiles/*/ide/units/network/sdk/unit-inventory.json"):
+        data = manifest.read_bytes()
+        if hashlib.sha256(data).hexdigest() == MANIFEST:
+            break
+    else:
+        raise ValueError("Install the units profile pinned for this DNS checkout")
     index = json.loads(data)
-    units = sdk / "profiles" / index["archive"]["sha256"] / "ide/units"
+    if (index["profile"] != "pside-units" or index["sdk"] != lock["sdk"] or
+            lock["profile"] != index["profile"]):
+        raise ValueError("The installed units inventory does not match pside.lock")
+    units = manifest.parents[2]
     target.mkdir()
     try:
         (target / "package.json").write_text('{"type":"module","private":true}\n')
@@ -37,6 +46,6 @@ def materialize(sdk, manifest, target):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        sys.exit("usage: python3 tools/units.py SDK_ROOT UNITS_JSON NEW_DIRECTORY")
+    if len(sys.argv) != 3:
+        sys.exit("usage: python3 tools/units.py SDK_ROOT NEW_DIRECTORY")
     materialize(*map(Path, sys.argv[1:]))

@@ -1,0 +1,18 @@
+account = "dns"
+
+[service]
+source = "rust/dns"
+
+[query]
+source = "rust/query"
+
+[plugin]
+source = "rust/client"
+
+[pages]
+source = "site"
+entry = "ui/main.ts"
+
+[pages.policy]
+style-src = "'self'"
+frame-src = "'none'"
