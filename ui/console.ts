@@ -51,6 +51,63 @@ function button(text: string, cls = "") {
   return node;
 }
 
+function registrar(zone: string, state: Snapshot) {
+  const guide = el("details", "", "registrar");
+  const servers = el("dl");
+  const steps = el("ol");
+  let inZone = 0;
+  for (const key of ["primary", "secondary"] as const) {
+    const host = state[key];
+    const local = host === zone || host.endsWith("." + zone);
+    if (local) inZone++;
+    const card = el("div");
+    const server = el("dd");
+    const label = local
+      ? "Name in this zone · " + (host === zone ? "@" : host.slice(0, -zone.length - 1))
+      : "External DNS";
+    server.append(el("code", host), el("small", label));
+    card.append(el("dt", key === "primary" ? "Primary" : "Secondary"), server);
+    servers.append(card);
+  }
+  if (inZone)
+    steps.append(
+      el(
+        "li",
+        "For each name in this zone, add the replica’s public A (IPv4) or AAAA (IPv6) records. Register each host with the same IPs at your registrar under Child hosts or Glue records.",
+      ),
+    );
+  if (inZone < 2)
+    steps.append(
+      el("li", "For external names, confirm the public A or AAAA records with their DNS provider."),
+    );
+  steps.append(
+    el(
+      "li",
+      "Have each operator verify authoritative replies on public UDP and TCP port 53 with SOA serial " +
+        state.serial +
+        ".",
+    ),
+    el(
+      "li",
+      "This zone is unsigned. If you use DNSSEC, plan DS record removal with your provider and wait for cached DS records to expire before switching.",
+    ),
+    el(
+      "li",
+      "Choose Custom nameservers at your registrar and enter both hostnames above. Keep your old DNS service running while the change propagates.",
+    ),
+  );
+  guide.append(
+    el("summary", "Connect at your registrar"),
+    el(
+      "p",
+      "Copy all existing records for " + zone + " here first. Saving a zone does not change its delegation.",
+    ),
+    servers,
+    steps,
+  );
+  return guide;
+}
+
 export function editor(root: HTMLElement, api: Backend) {
   const body = el("article");
   const intro = el("header");
@@ -198,6 +255,7 @@ export function editor(root: HTMLElement, api: Backend) {
       };
       settings.append(el("summary", "Zone settings"), config);
       panel.append(settings);
+      if (state) panel.append(registrar(zone, state));
       busy(false);
     } catch (e) {
       problem(e);

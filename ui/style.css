@@ -136,6 +136,50 @@ summary {
 .config button {
   justify-self: start;
 }
+.registrar {
+  overflow-wrap: anywhere;
+}
+.registrar p,
+.registrar ol {
+  font-size: 0.93rem;
+  margin: 0.8rem 0 0;
+}
+.registrar dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.8rem;
+}
+.registrar dl div {
+  border: 1px solid var(--rule);
+  border-radius: 0.55rem;
+  padding: 0.7rem 0.9rem;
+}
+.registrar dt,
+.registrar small {
+  color: var(--faint);
+  font-size: 0.87rem;
+}
+.registrar dd {
+  margin: 0;
+}
+.registrar code {
+  display: block;
+  width: fit-content;
+  margin: 0.2rem 0;
+  font: 600 1rem/1.4 ui-monospace, monospace;
+  -webkit-user-select: all;
+  user-select: all;
+}
+.registrar ol {
+  padding-left: 1.3rem;
+}
+.registrar li {
+  padding-left: 0.25rem;
+  margin-top: 0.5rem;
+}
+.registrar li::marker {
+  font-weight: 600;
+}
 @media (max-width: 610px) {
   .actions,
   .config,

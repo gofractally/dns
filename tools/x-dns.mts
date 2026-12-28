@@ -1,6 +1,6 @@
 import { resolve, dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import process from "node:process";
 
 const sdk = process.env.CLPSI_PSIDE_SDK;
@@ -10,9 +10,13 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = resolve(process.argv[2]);
 if (out === root || out.startsWith(root + "/")) throw Error("Keep host output outside the source tree");
 const load = (path: string) => import(pathToFileURL(join(sdk, path + ".mjs")).href);
-const { readTree } = await load("host");
-const { checkPinned } = await load("pinned");
-const project = await readTree(root);
+const { checkPinned } = await load("network/pinned");
+const project = new Map<string, Uint8Array>();
+for (const file of [
+  "pside.json", "pside.lock", "psibase.json",
+  "rust/dns-core/src/lib.rs", "rust/dns/src/lib.rs",
+  "rust/x-dns/src/lib.rs", "rust/x-dns/src/wire.rs",
+]) project.set(file, await readFile(join(root, file)));
 if (!(await checkPinned(project))) throw Error("Missing SDK lock");
 const { unitDriver } = await load("network/unit-driver");
 const { unitPlan } = await load("network/units");
@@ -64,9 +68,9 @@ pub extern "C" fn pside_schema(_:u32)->u64 {
 );
 const schemas = await generateBindingSchemas(driver.tools.schema(raw), ["x-dns"]);
 const schema = JSON.parse(new TextDecoder().decode(schemas.get("x-dns")));
-if (Object.keys(schema.actions).join(",") !== "serveSys")
-  throw Error("Expected the isolated HTTP service");
-const info = encode({ flags: ["isPrivileged"], server: "x-dns", schema });
+if (Object.keys(schema.actions).join(",") !== "answer")
+  throw Error("Expected the host-only DNS action");
+const info = encode({ flags: ["isPrivileged"], server: null, schema });
 const metadata = new Map([["service.schema.json", info]]);
 const code = driver.tools.finish(await optimizeService(await driver.service("x-dns"), driver.optLevel));
 const wasm = embedSchemas(code, metadata);

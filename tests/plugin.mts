@@ -112,7 +112,7 @@ assert.equal(edit.method, "submit");
 const changes = submit.decode(edit.body).actions;
 assert.equal(changes[0].method, "set");
 
-const info = JSON.parse(await readFile(join(out, "schema/dns.json"), "utf8")).schema;
+const info = JSON.parse(await readFile(join(out, "server/dns.schema.json"), "utf8"));
 const schema = psio.PsszSchema.fromJson(JSON.stringify(info.types));
 const unpack = (name: string, bytes: Uint8Array) =>
   schema.type(info.actions[name].params.value.Type.type).decode(bytes);

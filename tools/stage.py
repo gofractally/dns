@@ -29,16 +29,21 @@ def package(folder, name, description, dependencies, artifacts=None):
     return dict(meta, file=dest.name, sha256=digest.hex(), ipfs="b"+cid)
 
 
-def stage(base, host, dest):
+def stage(base, node, host, dest):
     if dest.exists() or base.resolve() in dest.resolve().parents:
         raise ValueError("Use a new prefix separate from the existing installation")
     wasm = (host/"x-dns.wasm").read_bytes()
     config = (host/"x-dns.json").read_bytes()
-    if json.loads(config)["schema"]["service"] != "x-dns":
-        raise ValueError("Wrong service")
+    service = json.loads(config)
+    schema = service["schema"]
+    if (schema["service"] != "x-dns" or set(schema["actions"]) != {"answer"} or
+            service["server"] is not None or service["flags"] != ["isPrivileged"]):
+        raise ValueError("Expected the local, node-only x-dns service")
+    if not node.is_file() or not wasm.startswith(b"\0asm"):
+        raise ValueError("Missing native node or invalid x-dns Wasm")
     (dest/"bin").mkdir(parents=True)
-    for f in ["psinode-rs", "psibase"]:
-        shutil.copy2(base/"bin"/f, dest/"bin"/f)
+    shutil.copy2(node, dest/"bin/psinode-rs")
+    shutil.copy2(base/"bin/psibase", dest/"bin/psibase")
     folder = dest/"share/psibase/packages"
     shutil.copytree(base/"share/psibase", dest/"share/psibase")
     index = folder/"index.json"
@@ -46,7 +51,7 @@ def stage(base, host, dest):
     if any(row["name"] in ("XDns", "XDnsHost") for row in entries):
         raise ValueError("Start with a stock package directory")
     entries.extend([
-        package(folder, "XDns", "Read DNS records from the network", ["XHttp", "XDb"],
+        package(folder, "XDns", "Read DNS records from the network", ["XDb"],
                 {"service/x-dns.json": config, "service/x-dns.wasm": wasm}),
         package(folder, "XDnsHost", "Stock node with authoritative DNS", ["XDefault","XDns"])
     ])
@@ -54,6 +59,6 @@ def stage(base, host, dest):
 
 
 if __name__ == "__main__":
-    if len(sys.argv)!=4:
-        sys.exit("usage: stage.py ORIGINAL_PREFIX X_DNS_BUILD_DIR NEW_PREFIX")
-    stage(*map(Path,sys.argv[1:]))
+    if len(sys.argv) != 5:
+        sys.exit("usage: stage.py ORIGINAL_PREFIX DNS_ENABLED_PSINODE X_DNS_BUILD_DIR NEW_PREFIX")
+    stage(*map(Path, sys.argv[1:]))

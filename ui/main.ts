@@ -11,7 +11,7 @@ type Methods = {
 
 const root = document.getElementById("root")!;
 if (!onlyInHome()) {
-  const plugin = clientPlugin<Methods, Record<string, never>>({ transport: "pssz", bytes: "binary" });
+  const plugin = clientPlugin<Methods, Record<string, never>>();
   void account.ready;
   void dock.ready
     .then((hello) => {

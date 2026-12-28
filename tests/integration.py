@@ -12,6 +12,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import delegation
+
 ZONE = "example.test"
 
 
@@ -33,7 +36,10 @@ def process(command, ready, log, cwd, env):
                 time.sleep(0.1)
             else:
                 raise RuntimeError("Service startup timed out")
-            yield
+            yield child.pid
+        except Exception:
+            print((cwd/log).read_text()[-1600:], file=sys.stderr)
+            raise
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -50,9 +56,10 @@ def exercise(tmp, app, prefix, sdk):
     sock = tmp/"sock"
     db = tmp/"node"
     db.mkdir()
-    (db/"config").write_text("p2p = off\nmount = $PSIBASE_DATADIR/packages\nhttp-timeout = 12\n")
+    (db/"config").write_text("p2p = off\nmount = $PSIBASE_DATADIR/packages\nhttp-timeout = 12s\n"
+                             "[logger.stderr]\ntype = console\nfilter = Severity >= info\nformat = {Message}\n")
     env = dict(HOME=str(tmp), PATH=os.environ["PATH"], TMPDIR=str(tmp))
-    node = [bin_dir/"psinode-rs", db, "-l", sock, "-p", "prod", "--host", "lab.test",
+    node = [bin_dir/"psinode-rs", db, "-l", sock, "-p", "prod", "--host", "lab.localhost",
             "--database-template", "XDnsHost", "--insecure-test-mode"]
 
     def run(*args, data=None, fail=None):
@@ -65,7 +72,7 @@ def exercise(tmp, app, prefix, sdk):
         return proc.stdout
 
     def chain(action, *args, **kw):
-        return run(cli, action, "-a", "http://lab.test/", "--proxy", "unix:" + str(sock), *args, **kw)
+        return run(cli, action, "-a", "http://lab.localhost/", "--proxy", "unix:" + str(sock), *args, **kw)
 
     def push(sender, method, body, key=None, fail=None):
         payload = [dict(sender=sender, service="dns", method=method, data=body)]
@@ -78,10 +85,8 @@ def exercise(tmp, app, prefix, sdk):
     with socket.socket() as stream:
         stream.bind(("127.0.0.1", 0))
         port = stream.getsockname()[1]
-    adapter = ["node", ROOT/"tools/listen.mts", sock, "lab.test", str(port), ZONE+"=alice"]
-
-    def ready():
-        return (tmp/"adapter.log").exists() and "UDP and TCP" in (tmp/"adapter.log").read_text()
+    listener = dict(env, PSINODE_DNS_LISTEN=f"127.0.0.1:{port}",
+                    PSINODE_DNS_ZONES=f"{ZONE}=alice,team.{ZONE}=bob")
 
     def ask(label, kind, *extra, status="NOERROR", absolute=False):
         qname = label if absolute else ".".join(filter(bool, [label, ZONE]))
@@ -98,17 +103,29 @@ def exercise(tmp, app, prefix, sdk):
         return answer
 
     check((prefix/"share/psibase/packages/XDnsHost.psi").is_file(), "Missing opt-in package")
-    with process(node, sock.is_socket, "node.log", tmp, env):
+    with process(node, sock.is_socket, "node.log", tmp, listener) as pid:
+        if shutil.which("lsof"):
+            for protocol in ("TCP", "UDP"):
+                # Only the producer process should have a socket on this port.
+                run("lsof", "-nP", "-a", "-p", str(pid), f"-i{protocol}@127.0.0.1:{port}")
+            print(f"psinode-rs PID {pid} holds both UDP and TCP sockets", flush=True)
         chain("boot", "-p", "prod", "--package-source", prefix/"share/psibase/packages",
               "Minimal", "AuthSig", "VerifyR1")
-        schema = json.loads((app/"schema/dns.json").read_text())["schema"]
-        (tmp/"dns.json").write_text(json.dumps(schema))
-        chain("deploy", "-c", "-i", "dns", app/"server/dns.wasm", tmp/"dns.json")
-        query_schema = json.loads((app/"schema/dns-rpc.json").read_text())["schema"]
-        (tmp/"query.json").write_text(json.dumps(query_schema))
-        chain("deploy", "-c", "-i", "dns+1", app/"server/dns+1.wasm", tmp/"query.json")
-        chain("push", "-", data=json.dumps([dict(sender="dns", service="http",
-             method="registerServer", data={"server":"dns+1"})]))
+        key = tmp/"dns.key"
+        run(cli, "key", "generate", "-o", key)
+        chain("create", "dns", "-k", key)
+        for command in ("upload", "deploy"):
+            run(cli, "files", command, "-a", "http://lab.localhost/", "--proxy", "unix:" + str(sock),
+                "-S", "dns", "-s", key, app)
+        # On this pin Files installs the service folder. psibase push separately
+        # looks up a signed Packages schema when packing its text input.
+        schema = json.loads((app/"server/dns.schema.json").read_bytes())
+        chain("push", "-s", key, "-", data=json.dumps([dict(sender="dns", service="packages",
+              method="setSchema", data=dict(schema=schema))]))
+        if shutil.which("curl"):
+            page = run("curl", "--unix-socket", sock, "--silent", "--show-error", "--fail",
+                       "--noproxy", "*", "http://dns.lab.localhost/")
+            check("<title>DNS" in page, "Missing deployed DNS site")
         print(run("node", ROOT/"tests/plugin.mts", sdk, app).strip(), flush=True)
         for user in ["alice", "bob"]:
             run(cli, "key", "generate", "-o", tmp/(user+".key"))
@@ -129,36 +146,62 @@ def exercise(tmp, app, prefix, sdk):
         edit(2, "Bad!", [{"A": 1}], fail="Invalid record set")
         edit(2, "www", [{"A": 1}, {"A": 1}], fail="Invalid record set")
         print("Owner authorization, serial, TTL, label and alias checks passed", flush=True)
-        with process(adapter, ready, "adapter.log", tmp, env):
-            contains("wWw", "A", "60 IN A 192.0.2.1")
-            contains("www", "TXT", '"hello"', "+tcp")
-            contains("", "NS", "ns2.example.test.")
-            contains("", "SOA", "hostmaster.example.test. 2 ")
-            contains("www", "AAAA", "ANSWER: 0, AUTHORITY: 1")
-            ask("missing", "A", status="NXDOMAIN")
-            ask("notexample.test", "A", absolute=True, status="REFUSED")
-            ask("", "ANY", status="REFUSED")
-            print("dig verified UDP, TCP, EDNS, NS, SOA, NODATA, NXDOMAIN, REFUSED", flush=True)
-            edit(2, "_sip._tcp", [{"Srv": [1, 2, 5060, "www.example.test"]}])
-            edit(3, "", [{"Mx": [10, "www.example.test"]}, {"Aaaa": [8193,3512,0,0,0,0,0,1]},
-                         {"Caa": [0, "issue", "ca.example.test"]}])
-            edit(4, "alias", [{"Cname": "www.example.test"}])
-            contains("_tcp", "A", "ANSWER: 0, AUTHORITY: 1")
-            contains("_sip._tcp", "SRV", "1 2 5060 www.example.test.")
-            contains("", "MX", "10 www.example.test.")
-            contains("", "AAAA", "2001:db8::1")
-            contains("", "TYPE257", "ANSWER: 1")
-            contains("alias", "A", "CNAME www.example.test.")
-            edit(5, "big", [{"Txt": c*255} for c in "abcd"])
-            contains("big", "TXT", "flags: qr aa tc", "+noedns", "+ignore")
-            contains("big", "TXT", "ANSWER: 4", "+tcp", "+noedns")
-            edit(6, "www", [{"A": 3221225987}])
-            contains("www", "A", "192.0.2.3")
-            check_tcp(port)
-            edit(7, "www", [])
-            ask("www", "A", status="NXDOMAIN")
-            contains("", "SOA", "hostmaster.example.test. 8 ")
-            print("All record types, truncation, framing, live updates and deletion passed", flush=True)
+        contains("wWw", "A", "60 IN A 192.0.2.1")
+        contains("www", "TXT", '"hello"', "+tcp")
+        contains("", "NS", "ns2.example.test.")
+        contains("", "SOA", "hostmaster.example.test. 2 ")
+        # Feed the operator checker real replies from this loopback authority.
+        for transport in ("+tcp", "+notcp"):
+            for kind in ("SOA", "NS"):
+                reply = run("dig", "@127.0.0.1", "-p", str(port), "-q", ZONE + ".", "-t", kind,
+                            "+norecurse", "+tries=1", "+time=3", "+ignore", transport,
+                            "+nocmd", "+noquestion", "+nostats", "+noidnout")
+                rows = delegation.records(reply, ZONE, kind, False)
+                if kind == "NS":
+                    check(rows == {"ns1." + ZONE, "ns2." + ZONE}, rows)
+                else:
+                    check(len(rows) == 1 and next(iter(rows))[2] == "2", rows)
+        print("Delegation checker matched the live authoritative SOA and NS", flush=True)
+        contains("www", "AAAA", "ANSWER: 0, AUTHORITY: 1")
+        ask("missing", "A", status="NXDOMAIN")
+        ask("notexample.test", "A", absolute=True, status="REFUSED")
+        ask("", "ANY", status="REFUSED")
+        print("dig verified UDP, TCP, EDNS, NS, SOA, NODATA, NXDOMAIN, REFUSED", flush=True)
+        edit(2, "_sip._tcp", [{"Srv": [1, 2, 5060, "www.example.test"]}])
+        edit(3, "", [{"Mx": [10, "www.example.test"]}, {"Aaaa": [8193,3512,0,0,0,0,0,1]},
+                     {"Caa": [0, "issue", "ca.example.test"]}])
+        edit(4, "alias", [{"Cname": "www.example.test"}])
+        contains("_tcp", "A", "ANSWER: 0, AUTHORITY: 1")
+        contains("_sip._tcp", "SRV", "1 2 5060 www.example.test.")
+        contains("", "MX", "10 www.example.test.")
+        contains("", "AAAA", "2001:db8::1")
+        contains("", "TYPE257", "ANSWER: 1")
+        contains("alias", "A", "CNAME www.example.test.")
+        edit(5, "big", [{"Txt": c*255} for c in "abcd"])
+        contains("big", "TXT", "flags: qr aa tc", "+noedns", "+ignore")
+        contains("big", "TXT", "ANSWER: 4", "+tcp", "+noedns")
+        edit(6, "www", [{"A": 3221225987}])
+        contains("www", "A", "192.0.2.3")
+        check_tcp(port)
+        edit(7, "www", [])
+        ask("www", "A", status="NXDOMAIN")
+        contains("", "SOA", "hostmaster.example.test. 8 ")
+        print("All record types, truncation, framing, live updates and deletion passed", flush=True)
+        # A nested zone must use the most-specific operator-approved account.
+        edit(8, "www.team", [{"A": 3221225985}])
+        ask("www.team", "A", status="REFUSED")
+        push("bob", "configure", dict(owner="bob", zone="team." + ZONE, expected=0, ttl=300,
+             primary="ns1.example.test", secondary="ns2.example.test",
+             mailbox="hostmaster.example.test"))
+        push("bob", "set", dict(owner="bob", zone="team." + ZONE, expected=1, label="www",
+             ttl=120, values=[{"A": 3221225986}]))
+        contains("www.team", "A", "120 IN A 192.0.2.2", "+tcp")
+        contains("www.team", "A", "120 IN A 192.0.2.2")
+        print("Longest matching zone won on both transports", flush=True)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1", port))
+    with socket.socket() as stream:
+        check(stream.connect_ex(("127.0.0.1", port)) != 0, "TCP listener still running")
     print("Test producer and listener stopped. No public DNS changes.")
 
 

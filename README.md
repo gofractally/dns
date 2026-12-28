@@ -1,63 +1,82 @@
-# DNS for PsiDE
+# DNS for Psibase
 
-An account controls public DNS records in the network’s replicated state. A node operator can choose which zones to serve. This repository contains both sides of a local demonstration. No Internet nameserver, delegation or resolver changes are required.
+Edit public records in Home and answer authoritative DNS queries from a Rust Psibase node. The app and the operator's listener are independently installed. Deploying the app never opens a port.
 
-## Who runs what
-
-| Component | Authority and sockets |
+| Component | Responsibility |
 | --- | --- |
-| `@dns` | Consensus service. Only the signed owner can configure or change records in their namespace. The replicated tables are the source of truth. |
-| `@dns+1` | Read-only PQL query and static site. The Home console reads one relative name at a time and submits typed edits via the DNS client plugin. |
-| `@x-dns` | Optional local Wasm service. Runs inside the **psinode-rs process**. Receives a DNS wire question from `x-http` and reads `@dns` through read-only database handles. No socket imports, zone files, polling, or writes. |
-| `tools/listen.mts` | Separate **Node.js process**. Binds UDP and TCP on the same high port on **127.0.0.1 only**. Checks the operator’s map, frames TCP and forwards binary DNS packets to the Rust node over a private Unix socket. |
+| [`@dns`](rust/dns/src/lib.rs) | The signed owner edits a zone in replicated tables. Different owners may prepare the same domain. |
+| [`@dns+1`](rust/query/src/lib.rs), [client plugin](rust/client/src/lib.rs) and [editor](ui/console.ts) | Home loads a named record with prepared PQL, submits typed edits and shows the registrar instructions for the saved zone. |
+| [Native subsystem](native/dns.rs) | The Rust `psinode-rs` process owns UDP and TCP on the same address and port. It selects the operator-approved account using the longest whole-label zone suffix. |
+| [`@x-dns`](rust/x-dns/src/lib.rs) | Operator-installed Wasm reads the selected owner's zone and records from the node's current chain state, then returns a DNS packet. |
 
-In the lab, only the Rust process listens on the Unix socket. The listener process owns both IP sockets. Deploying the app enables neither the host package nor the listener. The standard `XDefault` package is unchanged. An operator explicitly selects `XDnsHost`, which depends on `XDefault` and `XDns`. The package is privileged to read service tables directly. Review and pin its source before installing on a node.
+The native worker calls only local `x-dns.answer(owner, zone, tcp, packet)` with binary PSSZ. It has a bounded work queue, I/O deadlines and its own Wasm cache. The responder opens read-only handles on two `dns` tables. A missing name can require one further indexed seek for descendants to distinguish an empty nonterminal from NXDOMAIN. There is no zone scan, polling, HTTP forwarding or separate DNS process. Node.js is used by development tools only.
 
-Alice and Bob can each prepare `example.test`. The operator selects exactly one, for example `example.test=alice`. The listener uses the longest matching whole-label suffix and refuses unlisted names. A DNS packet can never supply a service account or HTTP path. The internal HTTP adapter can read any **public** owner namespace and must stay behind the private socket. Serve only delegations whose control the operator has independently verified. An on-chain zone record alone proves no ownership of a public domain.
+**This is an authoritative DNS example.** Use a disposable node and loopback for testing. Public operation needs independent replicas, a policy for accepting domains and serving stale or reversible chain state, traffic controls and monitoring. The zone is unsigned. Review the privileged local Wasm before installing it.
 
-## Reproduce on a disposable node
+## Build and test
 
-Use a matching 0.29.0 development toolchain with `clpsi`, the locked PsiDE SDK, Node.js with TypeScript stripping (tested with 25.9), Python 3, and `dig`. Set `CLPSI_PSIDE_SDK` to the absolute SDK directory containing `host.mjs` and `network/`. Set `PSIBASE_PREFIX` to a stock Rust node installation containing `bin/{psibase,psinode-rs}` and `share/psibase/packages`. On a packaged Mac build the prefix is the app’s `Contents/Resources` directory.
+This repository targets [Psibase `becb3265`](https://github.com/gofractally/psibase/tree/becb3265e6d1c9854b3ae8d80a005c6088356b3d) and the [PsiSDK v0.2.0-preview release](https://github.com/gofractally/psisdk/releases/tag/v0.2.0-preview). Use its `psidk` for your OS and the `units` profile pinned by [pside.lock](pside.lock). Check the release checksums. From this checkout, with the extracted `psidk` on your path, run
 
 ```sh
 set -eu
 out=$(mktemp -d)
-clpsi pside build . --profile release --out "$out/app"
-clpsi pside verify "$out/app" --profile release
-clpsi pside test . --browser chromium
-clpsi pside test . --browser webkit
-node tools/x-dns.mts "$out/service"
-python3 tools/stage.py "$PSIBASE_PREFIX" "$out/service" "$out/host"
-python3 tests/integration.py "$out/app" "$out/host" "$CLPSI_PSIDE_SDK"
+psidk install --sdk units --dest "$out/sdk"
+"$out/sdk/psidk" build . --profile release --clean --out "$out/app"
+"$out/sdk/psidk" verify "$out/app" --profile release
+"$out/sdk/psidk" test . --browser chromium
+python3 -B tests/delegation.py
 ```
 
-Stock PsiDE builds the network app. The additional build command uses the matching SDK’s compiler and schema tools for the host-only Wasm. It keeps the privileged local service outside the network deployment manifest. The staging command creates a separate node installation and refuses to overwrite an existing one. Only these build tools serialize package and schema metadata to JSON. Record storage, client arguments, actions and PQL payloads use typed PSSZ. The DNS adapter sends native binary DNS messages.
+The app build includes the service, PQL query, client plugin and site. The browser tests can also run in the PsiDE Tests panel. The delegation fixtures use no network.
 
-The integration suite boots a fresh, insecure **test-only** producer behind a private Unix socket with peer networking disabled. It deploys the service and query, creates temporary signing keys for Alice and Bob, checks cross-account rejection, checks the generated client Wasm against the service schema, and compares prepared binary PQL with real DNS replies. It tests EDNS, UDP truncation, TCP frames, negative answers, live edits and deletion. It stops both processes and removes the private database and temporary keys on exit. The browser cases exercise the console against a test backend. They do not automate Home’s signing prompt. Neither suite modifies a running node or tests propagation across multiple physical nodes.
+### Build the DNS-enabled node
 
-For manual observation while a test node and the listener are running, use these commands with the selected port. A long-lived lab can start the listener separately after starting a private Rust node with `--database-template XDnsHost` and deploying the network app.
+You need Git, Rust with Cargo, Python 3.9+, Node.js with TypeScript stripping (tested with 25.9), BIND `dig` and the matching stock Psibase CLI and packages. See [stock build inputs](native/README.md). Set `PSIBASE_SRC` to the checkout of the pin with its pinned `external/psio` checkout, and `PSIBASE_PREFIX` to the stock prefix. Keep the same `out` directory as above.
 
 ```sh
-node tools/listen.mts /absolute/private/socket lab.test 15353 example.test=alice
-# From another terminal
+curl -fLsS https://github.com/gofractally/psisdk/releases/download/v0.2.0-preview/units.json -o "$out/units.json"
+python3 tools/units.py "$out/sdk" "$out/units.json" "$out/units"
+export CLPSI_PSIDE_SDK="$out/units"
+node tools/x-dns.mts "$out/service"
+python3 native/build.py "$PSIBASE_SRC" "$out/native"
+python3 tools/stage.py "$PSIBASE_PREFIX" "$out/native/bin/psinode-rs" "$out/service" "$out/host"
+python3 -B tests/integration.py "$out/app" "$out/host" "$out/units"
+```
+
+`tools/units.py` checks the release manifest digest and all compiler inputs before use. The host build uses the same locked libraries as the app. `native/build.py` checks both Git revisions, adds the subsystem to a temporary checkout, runs its Rust tests and builds the executable. It accepts `--release` for optimized native code and `--offline` when Cargo inputs are cached. Staging creates a new prefix with the stock package set plus `XDns` and `XDnsHost`. The stock checkout and the installed prefix stay unchanged.
+
+The integration test creates a private Rust producer, a Unix socket, temporary signing keys and a loopback high port. It boots the stock consensus packages, signs the Files upload and deployment, then registers the generated service schema with Packages for the text input of `psibase push`. It checks typed client actions, live binary PQL, owner and stale-write rejection, record changes and deletion, overlapping zones, DNS errors, TCP framing, truncation and shutdown. It uses `lsof` to check the producer's sockets and `curl` to check the site when available.
+
+## Operator settings
+
+Select `--database-template XDnsHost` when creating a **new** node with the staged executable. This template includes `XDefault`. Supply both environment variables to the Rust process when it starts. The following settings keep DNS local.
+
+```sh
+export PSINODE_DNS_LISTEN=127.0.0.1:15353
+export PSINODE_DNS_ZONES=example.test=alice,team.example.test=bob
+```
+
+With both variables absent the subsystem stays off. A partial configuration, duplicate zone, invalid binding or port conflict fails startup. Use a single explicit unicast address and port. In insecure test mode the listener must stay on loopback. Stop the node to close both sockets. After the zone is configured you can query it with
+
+```sh
 dig +norecurse @127.0.0.1 -p 15353 www.example.test A
 dig +norecurse +tcp @127.0.0.1 -p 15353 example.test SOA
 ```
 
-Stop the listener to close both DNS sockets. The demo intentionally cannot bind to port 53 or a public interface.
+Here Bob's `team.example.test` takes precedence over Alice's `example.test`. An unconfigured child cannot fall through to the parent. The authority refuses names outside the map. A missing local service produces SERVFAIL. **Verify domain control independently before approving a mapping.** Anyone can prepare records in their own account.
 
-## Editing and protocol
+## Editing and delegation
 
-In Home, enter a domain and a relative name. Leave the name blank for the apex. Load the zone, fill in its two name servers and SOA mailbox, then save the records at the selected name. Use lower-case names without a trailing dot. Enter the SOA mailbox as a DNS name such as `hostmaster.example.test`. All records are public. Never store secrets here.
+In Home, enter the domain and load the records. Leave the relative name empty for the apex. Fill in both nameservers and an SOA mailbox such as `hostmaster.example.test` under **Zone settings**. Use lowercase ASCII names without trailing dots. All records are public.
 
-* `configure(owner, zone, expected, primary, secondary, mailbox, ttl)` creates a zone at expected serial 0 or revises its authority at the current serial. It generates the apex NS and SOA answers.
-* `set(owner, zone, expected, label, ttl, values)` replaces all records at one relative name. Empty values delete the row. The sender must equal the owner. Each successful action advances the zone serial once, so a stale editor cannot overwrite newer changes. Duplicate entries and mixed CNAMEs are rejected. The client plugin takes the owner from its Home session.
-* `snapshot(owner, zone, label)` returns the requested named records and zone metadata, or null for a new zone. The query uses a prepared projection. Regenerate `ui/snapshot.ts` after changing the schema with `node tools/prepare.mts /path/to/pql-schema.bin`, using the binary response from the app’s `/pql-schema`.
-* Records support A, AAAA, CNAME, MX, TXT, SRV and CAA. Up to four values share a TTL at one name. Allowed TTLs are 30 through 86,400 seconds. Zone and relative name each allow 120 bytes, labels up to 63 bytes, and TXT up to 255 UTF-8 bytes. The service records public change events, including the serial.
-* The responder reads the current state visible to this node. A DNS query needs one zone lookup and one name lookup. A missing name can require one additional indexed seek for descendants to distinguish an empty nonterminal from NXDOMAIN. No zone scan is needed. A resolver may retain old answers until their TTL expires.
+Open **Connect at your registrar** for the saved names and serial. The [delegation guide](DELEGATION.md) explains host registration, delegation checks and what the operator can verify.
 
-## Scope
+| Interface | Behavior |
+| --- | --- |
+| `configure(owner, zone, expected, primary, secondary, mailbox, ttl)` | At serial 0 creates the zone. Later changes use its current serial. Generates apex NS and SOA. |
+| `set(owner, zone, expected, label, ttl, values)` | Replaces all records at one relative name. An empty list deletes the row. Both actions require the owner, increment the serial once and emit public events. |
+| `snapshot(owner, zone, label)` | Returns the selected records and zone metadata, or null for a new zone. Regenerate the projection after schema changes with `node tools/prepare.mts /path/to/pql-schema.bin` using the app's binary `/pql-schema` response. |
 
-This is a small authoritative demo, without recursion, DNSSEC, wildcard synthesis, child-zone referrals, alias chasing, zone transfers or a public deployment path. It accepts one IN question, refuses ANY, and caps accepted questions at 4096 bytes. UDP replies are limited to 512 bytes by default or at most 1232 with EDNS. CNAME answers return the alias only. An operational Internet deployment also needs a verified delegation workflow, redundant authorities, abuse controls, monitoring for stale node state, and a policy for public exposure and finality.
+A, AAAA, CNAME, MX, TXT, SRV and CAA are supported. Up to four values share one TTL at a name. TTLs range from 30 to 86,400 seconds. Zone and relative name each allow 120 bytes, labels 63 bytes and TXT 255 UTF-8 bytes. Duplicate records and mixed CNAMEs are rejected. CNAME replies contain the alias only.
 
-The wire implementation follows the question and resource record layouts in [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html), uses SOA for negative answers per [RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html), supports length-prefixed TCP queries as described in [RFC 7766](https://www.rfc-editor.org/rfc/rfc7766.html), and checks the single question restriction in [RFC 9619](https://www.rfc-editor.org/rfc/rfc9619.html).
+The [wire implementation](rust/x-dns/src/wire.rs) accepts one IN question up to 4,096 bytes and refuses ANY. UDP responses are capped at 512 bytes by default or 1,232 with EDNS. It supports [negative replies with SOA](https://www.rfc-editor.org/rfc/rfc2308.html) and [length-prefixed TCP](https://www.rfc-editor.org/rfc/rfc7766.html). There is no recursion, DNSSEC signing, wildcard synthesis, child-zone referral, zone transfer or automatic registrar modification.

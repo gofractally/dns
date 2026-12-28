@@ -4,7 +4,9 @@ mod wire;
 pub mod service {
     use crate::wire;
     use dns::tables::*;
+    use dns_core::Name;
     use psibase::*;
+    use psio::pssz::BoundedList;
 
     fn on_chain<R: TableRecord, T: Table<R>>() -> T {
         T::from_handle(KvHandle::open_direct(
@@ -14,55 +16,29 @@ pub mod service {
         ))
     }
 
-    fn reply(status: u16, body: Vec<u8>) -> Option<HttpReply> {
-        Some(HttpReply {
-            status,
-            contentType: "application/dns-message".into(),
-            headers: vec![HttpHeader::new("Cache-Control", "no-store")],
-            body,
-        })
-    }
-
     #[action]
-    #[allow(non_snake_case)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
-        let _ = socket;
-        if get_sender() != account!("x-http") {
-            abort_message("Expected x-http")
+    fn answer(
+        owner: AccountNumber,
+        zone: Name,
+        tcp: bool,
+        packet: BoundedList<u8, 4096>,
+    ) -> Vec<u8> {
+        if get_sender() != AccountNumber::default() {
+            abort_message("Only the node can dispatch a DNS request")
         }
-        let path = request.path();
-        if path.len() > 190 || !path.starts_with("/v1/") {
-            return None;
-        }
-        if request.method != "POST"
-            || request.contentType != "application/dns-message"
-            || request.body.len() > 4096
-        {
-            return reply(400, vec![]);
-        }
-        let mut parts = path[4..].split('/');
-        let tcp = match parts.next()? {
-            "udp" => false,
-            "tcp" => true,
-            _ => return None,
+        let zone = zone.0.as_str();
+        let packet = packet.0.as_slice();
+        let Some(query) = wire::Query::read(packet) else {
+            return wire::error(packet, 1);
         };
-        let user = parts.next()?;
-        let owner = user.parse::<AccountName>().ok()?.number();
-        let zone = parts.next()?;
-        if parts.next().is_some() || !dns_core::valid_name(zone, false) {
-            return None;
-        }
-        let Some(query) = wire::Query::read(&request.body) else {
-            return reply(200, wire::error(&request.body, 1));
-        };
-        if !query.permitted(zone) {
-            return reply(200, wire::error(&request.body, 5));
+        if !dns_core::valid_name(zone, false) || !query.permitted(zone) {
+            return wire::error(packet, 5);
         }
         let Some(config) = on_chain::<_, ZoneTable>()
             .get_index_pk()
             .get(&(owner, zone.to_string()))
         else {
-            return reply(200, wire::error(&request.body, 5));
+            return wire::error(packet, 5);
         };
         let names = on_chain::<_, NamesTable>();
         let label = query.relative(zone);
@@ -84,6 +60,6 @@ pub mod service {
         } else {
             false
         };
-        reply(200, query.answer(&config, row.as_ref(), descendant, tcp))
+        query.answer(&config, row.as_ref(), descendant, tcp)
     }
 }

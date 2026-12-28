@@ -19,7 +19,7 @@ const ask = async (label: string) => {
         path: "/pql",
         method: "POST",
         headers: {
-          Host: "dns.lab.test",
+          Host: "dns.lab.localhost",
           "Content-Type": "application/x-pql",
           "Content-Length": data.length,
         },
