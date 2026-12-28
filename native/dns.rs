@@ -1,5 +1,8 @@
 //! Native sockets for the operator-installed x-dns service.
-use psibase::{AccountNumber, Action, CodeRow, DbId, MethodNumber, SignedTransaction};
+#[path = "dns_manager.rs"]
+mod manager;
+
+use psibase::{AccountName, AccountNumber, Action, CodeRow, DbId, MethodNumber, SignedTransaction};
 use psinode::run::{NodeHandle, Running, Subsystem};
 use psinode_native::{
     block_context::BlockContext, db_mode::DbMode, execution_context::IS_LOCAL,
@@ -14,7 +17,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
-    sync::{mpsc, oneshot, Semaphore},
+    sync::{mpsc, oneshot, watch, Semaphore},
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
@@ -32,7 +35,17 @@ struct Dns {
 
 impl Dns {
     fn parse(address: &str, spec: &str, test_mode: bool) -> Result<Self, String> {
-        let invalid = "PSINODE_DNS_LISTEN requires an explicit unicast IP address and port";
+        let address = Self::address(address, test_mode)?;
+        let mut zones = Zones::new();
+        for entry in spec.split(',') {
+            let (zone, account) = entry.split_once('=').ok_or(INVALID_ROUTE)?;
+            add_route(&mut zones, zone, account)?;
+        }
+        Ok(Self { address, zones })
+    }
+
+    fn address(address: &str, test_mode: bool) -> Result<SocketAddr, String> {
+        let invalid = "DNS requires an explicit unicast IP address and port";
         let address: SocketAddr = address.parse().map_err(|_| invalid)?;
         let ip = address.ip().to_canonical();
         if address.port() == 0
@@ -45,33 +58,35 @@ impl Dns {
         if test_mode && !address.ip().is_loopback() {
             return Err("--insecure-test-mode requires a loopback DNS listener".into());
         }
-        let invalid = "PSINODE_DNS_ZONES requires distinct zone=account entries";
-        let mut zones = Zones::new();
-        for entry in spec.split(',') {
-            let (zone, account) = entry.split_once('=').ok_or(invalid)?;
-            if zone.len() > 120
-                || !zone.split('.').all(|part| {
-                    (1..=63).contains(&part.len())
-                        && !part.starts_with('-')
-                        && !part.ends_with('-')
-                        && part.bytes().all(host_byte)
-                })
-                || !account
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_lowercase)
-                || account.len() > 18
-                || !account.bytes().all(host_byte)
-            {
-                return Err(invalid.into());
-            }
-            let owner = AccountNumber::from_exact(account).map_err(|_| invalid)?;
-            if zones.insert(zone.to_owned(), owner).is_some() {
-                return Err(invalid.into());
-            }
-        }
-        Ok(Self { address, zones })
+        Ok(address)
     }
+}
+
+const INVALID_ROUTE: &str = "Use distinct zone=account entries with a valid domain and account";
+
+fn add_route(zones: &mut Zones, zone: &str, account: &str) -> Result<(), String> {
+    let invalid = INVALID_ROUTE;
+    if zone.len() > 120
+        || !zone.split('.').all(|part| {
+            (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(host_byte)
+        })
+        || !account
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        || account.len() > 18
+        || !account.bytes().all(host_byte)
+    {
+        return Err(invalid.into());
+    }
+    let owner: AccountName = account.parse().map_err(|_| invalid)?;
+    if owner.primary_name() != account || zones.insert(zone.to_owned(), owner.number()).is_some() {
+        return Err(invalid.into());
+    }
+    Ok(())
 }
 
 fn host_byte(c: u8) -> bool {
@@ -82,9 +97,25 @@ pub fn register(
     subsystems: &mut Vec<Box<dyn Subsystem>>,
     packages: bool,
     test_mode: bool,
+    root: &std::path::Path,
 ) -> Result<(), String> {
     let listen = std::env::var_os("PSINODE_DNS_LISTEN");
     let zones = std::env::var_os("PSINODE_DNS_ZONES");
+    if let Some(admin) = std::env::var_os("PSINODE_DNS_ADMIN") {
+        if listen.is_some() || zones.is_some() {
+            return Err(
+                "Use either PSINODE_DNS_ADMIN or PSINODE_DNS_LISTEN with PSINODE_DNS_ZONES".into(),
+            );
+        }
+        if !packages {
+            return Err("DNS needs node-local packages including x-dns".into());
+        }
+        let address = Dns::address(
+            admin.to_str().ok_or("DNS settings must be UTF-8")?,
+            test_mode,
+        )?;
+        return manager::register(subsystems, address, root);
+    }
     match (listen.as_deref(), zones.as_deref()) {
         (None, None) => Ok(()),
         (Some(addr), Some(spec)) if packages => {
@@ -232,7 +263,7 @@ fn worker(node: NodeHandle, mut requests: mpsc::Receiver<Work>) -> Result<(), St
 
 #[derive(Clone)]
 struct Handler {
-    zones: Arc<Zones>,
+    zones: watch::Receiver<Arc<Zones>>,
     requests: mpsc::Sender<Work>,
 }
 
@@ -244,7 +275,8 @@ impl Handler {
         let id = [packet[0], packet[1]];
         let flags = 128 | (packet[2] & 1);
         let failure = |code| Some(vec![id[0], id[1], flags, code, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let (owner, zone) = match route(&packet, &self.zones) {
+        let zones = self.zones.borrow().clone();
+        let (owner, zone) = match route(&packet, &zones) {
             Ok(route) => route,
             Err(code) => return failure(code),
         };
@@ -262,7 +294,8 @@ impl Handler {
             Ok(Ok(result))
                 if (12..=if tcp { MAX } else { 1232 }).contains(&result.len())
                     && result[2] & 128 != 0
-                    && result[..2] == id =>
+                    && result[..2] == id
+                    && Arc::ptr_eq(&zones, &self.zones.borrow()) =>
             {
                 Some(result)
             }
@@ -293,7 +326,7 @@ impl Handler {
         }
     }
 
-    async fn serve(self, tcp: TcpListener, udp: Arc<UdpSocket>) {
+    async fn serve(self, tcp: TcpListener, udp: Arc<UdpSocket>, mut stop: oneshot::Receiver<()>) {
         let udp_slots = Arc::new(Semaphore::new(IN_FLIGHT));
         let tcp_slots = Arc::new(Semaphore::new(32));
         let mut tasks = JoinSet::new();
@@ -301,6 +334,7 @@ impl Handler {
         loop {
             while tasks.try_join_next().is_some() {}
             tokio::select! {
+                _ = &mut stop => { tasks.shutdown().await; break; }
                 _ = tasks.join_next(), if !tasks.is_empty() => {}
                 result = udp.recv_from(&mut buf) => {
                     let Ok((n, peer)) = result else { continue; };
@@ -351,25 +385,38 @@ impl Subsystem for Dns {
     fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String> {
         let (tcp, udp) =
             bind(self.address).map_err(|e| format!("x-dns bind {}: {e}", self.address))?;
-        let (requests, rx) = mpsc::channel(IN_FLIGHT);
-        let handler = Handler {
-            zones: Arc::new(self.zones),
-            requests,
-        };
-        let worker = tokio::task::spawn_blocking(move || {
-            if let Err(error) = worker(node, rx) {
-                log::error!(target: "psinode", "x-dns worker stopped: {error}");
-            }
-        });
-        let listener = tokio::spawn(handler.serve(tcp, udp));
         log::info!(target: "psinode", "x-dns UDP and TCP on {}", self.address);
-        Ok(Box::new(Active { listener, worker }))
+        let zones = watch::channel(Arc::new(self.zones)).1;
+        let (requests, rx) = mpsc::channel(IN_FLIGHT);
+        Ok(run_with_worker(node, rx, move |stop| {
+            Handler { zones, requests }.serve(tcp, udp, stop)
+        }))
     }
+}
+
+fn run_with_worker<F: Future<Output = ()> + Send + 'static>(
+    node: NodeHandle,
+    rx: mpsc::Receiver<Work>,
+    serve: impl FnOnce(oneshot::Receiver<()>) -> F,
+) -> Box<dyn Running> {
+    let worker = tokio::task::spawn_blocking(move || {
+        if let Err(error) = worker(node, rx) {
+            log::error!(target: "psinode", "x-dns worker stopped: {error}");
+        }
+    });
+    let (stop, shutdown) = oneshot::channel();
+    let listener = tokio::spawn(serve(shutdown));
+    Box::new(Active {
+        listener,
+        worker,
+        stop: Some(stop),
+    })
 }
 
 struct Active {
     listener: JoinHandle<()>,
     worker: JoinHandle<()>,
+    stop: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Active {
@@ -380,7 +427,9 @@ impl Drop for Active {
 
 impl Running for Active {
     fn stop(mut self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        self.listener.abort();
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
         Box::pin(async move {
             let _ = (&mut self.listener).await;
             let _ = (&mut self.worker).await;
@@ -405,7 +454,7 @@ mod tests {
     }
 
     fn fixture() -> (Handler, mpsc::Receiver<Work>) {
-        let zones = Arc::new(Dns::parse(ADDR, SPEC, true).unwrap().zones);
+        let zones = watch::channel(Arc::new(Dns::parse(ADDR, SPEC, true).unwrap().zones)).1;
         let (requests, rx) = mpsc::channel(1);
         (Handler { zones, requests }, rx)
     }
@@ -540,7 +589,8 @@ mod tests {
         let (tcp, udp) = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = tcp.local_addr().unwrap();
         assert_eq!(addr, udp.local_addr().unwrap());
-        let server = tokio::spawn(handler.serve(tcp, udp));
+        let (stop, shutdown) = oneshot::channel();
+        let server = tokio::spawn(handler.serve(tcp, udp, shutdown));
         let question = question("team.example.test");
         let mut reply = question.clone();
         reply[2] |= 128;
@@ -584,8 +634,8 @@ mod tests {
         timeout(QUERY_LIMIT, async { tokio::join!(respond, client) })
             .await
             .unwrap();
-        server.abort();
-        let _ = server.await;
+        stop.send(()).unwrap();
+        timeout(QUERY_LIMIT, server).await.unwrap().unwrap();
         assert!(rx.recv().await.is_none());
     }
 }

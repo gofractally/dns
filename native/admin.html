@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Host components · Psibase</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.5 system-ui,sans-serif;color:#142f40;background:#f3f7fa;--muted:#4f6776;--edge:#ccdae1;--paper:white;--accent:#006c60;--cta:#07675c}
+body{margin:0}
+main{width:min(660px,92%);margin:clamp(24px,7vw,68px) auto}
+nav,small,footer,main>p:last-child{font-size:.89rem}
+a{color:var(--accent);font-weight:650;text-underline-offset:3px}
+h1{margin:18px 0 4px;font-size:clamp(1.65rem,5vw,2.18rem);letter-spacing:-.04em;line-height:1.22}
+p{margin:4px 0}
+p,nav,small,footer span{color:var(--muted)}
+section{margin:24px 0 14px;padding:clamp(16px,5vw,28px);background:var(--paper);border:1px solid var(--edge);border-radius:16px}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--edge);padding-bottom:16px}
+strong{font-size:.82rem;border-radius:14px;padding:4px 12px;background:#e8eef4;color:#314b5b}
+strong.on{color:#056156;background:#cbf6e9}
+code{display:block;font:600 1rem/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+label{font-weight:620}
+.toggle{display:flex;align-items:center;gap:10px;padding:22px 0}
+input{margin:0;width:20px;height:20px;accent-color:var(--cta)}
+textarea{display:block;resize:vertical;color:inherit;background:var(--paper);width:100%;margin:14px 0 20px;border:1px solid var(--edge);border-radius:9px;font:1rem/1.6 ui-monospace,monospace;padding:12px}
+button{color:white;background:var(--cta);border:none;font:inherit;font-weight:640;padding:13px 20px;border-radius:9px;cursor:pointer}
+button:hover{filter:brightness(1.12)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+@media(prefers-color-scheme:dark){:root{background:#0c1e27;color:#ecf6fb;--edge:#3e5664;--muted:#adc6d3;--paper:#152c38;--accent:#85edda;--cta:#047566}}
+</style>
+</head>
+<body>

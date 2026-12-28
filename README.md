@@ -1,6 +1,6 @@
 # DNS for Psibase
 
-Edit public records in Home and answer authoritative DNS queries from a Rust Psibase node. The app and the operator's listener are independently installed. Deploying the app never opens a port.
+Edit public records in Home and answer authoritative DNS queries from a Rust Psibase node. One [release archive](#one-download-two-install-decisions) contains the app and its optional host service. Deploying the app never opens a port. On a prepared host, sign in to **x-admin → Host components → Authoritative DNS** to enable DNS and approve zones.
 
 | Component | Responsibility |
 | --- | --- |
@@ -38,25 +38,49 @@ curl -fLsS https://github.com/gofractally/psisdk/releases/download/v0.2.0-previe
 python3 tools/units.py "$out/sdk" "$out/units.json" "$out/units"
 export CLPSI_PSIDE_SDK="$out/units"
 node tools/x-dns.mts "$out/service"
+python3 -B tests/bundle.py "$out/app" "$out/service"
+python3 tools/bundle.py "$out/app" "$out/service" "$out/DNS.zip"
+unzip -q "$out/DNS.zip" -d "$out/release"
 python3 native/build.py "$PSIBASE_SRC" "$out/native"
-python3 tools/stage.py "$PSIBASE_PREFIX" "$out/native/bin/psinode-rs" "$out/service" "$out/host"
-python3 -B tests/integration.py "$out/app" "$out/host" "$out/units"
+python3 tools/stage.py --admin-link "$PSIBASE_PREFIX" "$out/native/bin/psinode-rs" "$out/release/host" "$out/host"
+python3 -B tests/admin.py "$out/host"
+python3 -B tests/integration.py --admin "$out/release/app" "$out/host" "$out/units"
 ```
 
-`tools/units.py` checks the release manifest digest and all compiler inputs before use. The host build uses the same locked libraries as the app. `native/build.py` checks both Git revisions, adds the subsystem to a temporary checkout, runs its Rust tests and builds the executable. It accepts `--release` for optimized native code and `--offline` when Cargo inputs are cached. Staging creates a new prefix with the stock package set plus `XDns` and `XDnsHost`. The stock checkout and the installed prefix stay unchanged.
+`tools/units.py` checks the release manifest digest and all compiler inputs before use. The host build uses the same locked libraries as the app. `native/build.py` checks both Git revisions, adds the subsystem to a temporary checkout, runs its Rust tests and builds the executable. It accepts `--release` for optimized native code and `--offline` when Cargo inputs are cached. Staging creates a new prefix with `XDns` and `XDnsHost`. The optional `--admin-link` builds a local variant of the staged XAdmin package with a fixed **Host components** link, new package version, digest and Files CID. It preserves the original admin service Wasm and login policy. No component scripts are injected. The stock checkout and the installed prefix stay unchanged.
 
 The integration test creates a private Rust producer, a Unix socket, temporary signing keys and a loopback high port. It boots the stock consensus packages, signs the Files upload and deployment, then registers the generated service schema with Packages for the text input of `psibase push`. It checks typed client actions, live binary PQL, owner and stale-write rejection, record changes and deletion, overlapping zones, DNS errors, TCP framing, truncation and shutdown. It uses `lsof` to check the producer's sockets and `curl` to check the site when available.
 
-## Operator settings
+## One download, two install decisions
 
-Select `--database-template XDnsHost` when creating a **new** node with the staged executable. This template includes `XDefault`. Supply both environment variables to the Rust process when it starts. The following settings keep DNS local.
+The example archive format, `app-with-host-v1`, is implemented here. A stock psidk install understands the extracted `app/` directory. There is no requirement for an SDK-wide package format change.
+
+* `app/` contains the unmodified psidk application bundle. Verify it with `psidk verify /path/to/app --profile release` and deploy this directory alone to the chain.
+* `host/` contains local packages `XDns.psi` and `XDnsHost.psi` plus their index. The operator stages them separately. The source for the needed Rust node extension is in `app/source/native/`. Stock binaries do not listen for DNS. No platform-specific executable is in this archive.
+* `manifest.json` identifies the app, SDK, local service, required pin, endpoint setting, admin path and artifact digests. Compare the archive digest with a trusted source. These are integrity checks. Installing a privileged local service still requires the operator to trust its code. The listed capabilities describe the intended use. They are not an enforced permission sandbox.
+
+### Managed listener
+
+Use the staged node on a new database with `--database-template XDnsHost`. For example, pass this environment setting to the Rust process and leave the two fixed settings below unset.
+
+```sh
+export PSINODE_DNS_ADMIN=127.0.0.1:15353
+```
+
+The operator chooses the only permitted address and port. The listener starts **off** on the first run. On the node's HTTPS `x-admin` page, sign in, follow **Host components → Authoritative DNS**, enter one `zone=account` per line, check **Enable on this node** and save. Enter up to 128 zones. Follow the link from the dashboard because this pin requires a same-origin page for privileged requests. This mode is independent of the public DNS editor and of other hosts.
+
+Changes apply immediately. An occupied port or a failed settings write preserves the previous state. Stale forms are rejected. A disabled service closes both sockets and existing TCP sessions. The node stores the settings as typed PSSZ in `x-dns.pssz` in its own data directory. Changing the launch address requires fresh approval. To remove the control entirely, restart without the DNS environment settings. Restoring the same previously approved endpoint reuses its saved settings.
+
+### Fixed listener
+
+For a deployment managed by environment settings, omit `PSINODE_DNS_ADMIN`. Use the same `XDnsHost` template, which includes `XDefault`. Supply both environment variables to the Rust process when it starts. The following settings keep DNS local.
 
 ```sh
 export PSINODE_DNS_LISTEN=127.0.0.1:15353
 export PSINODE_DNS_ZONES=example.test=alice,team.example.test=bob
 ```
 
-With both variables absent the subsystem stays off. A partial configuration, duplicate zone, invalid binding or port conflict fails startup. Use a single explicit unicast address and port. In insecure test mode the listener must stay on loopback. Stop the node to close both sockets. After the zone is configured you can query it with
+With all three variables absent the subsystem stays off. Run the same integration test without `--admin` to exercise the fixed listener. A partial configuration, duplicate zone, invalid binding or port conflict fails startup. Use a single explicit unicast address and port. In insecure test mode the listener must stay on loopback. Stop the node to close both sockets. After the zone is configured you can query it with
 
 ```sh
 dig +norecurse @127.0.0.1 -p 15353 www.example.test A

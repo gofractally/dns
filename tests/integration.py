@@ -50,7 +50,7 @@ def process(command, ready, log, cwd, env):
                     child.wait()
 
 
-def exercise(tmp, app, prefix, sdk):
+def exercise(tmp, app, prefix, sdk, managed=False):
     bin_dir = prefix/"bin"
     cli = bin_dir/"psibase"
     sock = tmp/"sock"
@@ -88,6 +88,10 @@ def exercise(tmp, app, prefix, sdk):
     listener = dict(env, PSINODE_DNS_LISTEN=f"127.0.0.1:{port}",
                     PSINODE_DNS_ZONES=f"{ZONE}=alice,team.{ZONE}=bob")
 
+    if managed:
+        from admin import controls
+        listener = dict(env, PSINODE_DNS_ADMIN=f"127.0.0.1:{port}")
+
     def ask(label, kind, *extra, status="NOERROR", absolute=False):
         qname = label if absolute else ".".join(filter(bool, [label, ZONE]))
         text = run("dig", "@127.0.0.1", "-p", str(port), "+tries=1", "+time=3",
@@ -104,6 +108,12 @@ def exercise(tmp, app, prefix, sdk):
 
     check((prefix/"share/psibase/packages/XDnsHost.psi").is_file(), "Missing opt-in package")
     with process(node, sock.is_socket, "node.log", tmp, listener) as pid:
+        if managed:
+            settings, change = controls(sock)
+            revision, active, _ = settings()
+            check(not active, "Host enabled without consent")
+            revision, active, _ = change(revision)
+            check(active, "Admin could not enable DNS")
         if shutil.which("lsof"):
             for protocol in ("TCP", "UDP"):
                 # Only the producer process should have a socket on this port.
@@ -146,6 +156,12 @@ def exercise(tmp, app, prefix, sdk):
         edit(2, "Bad!", [{"A": 1}], fail="Invalid record set")
         edit(2, "www", [{"A": 1}, {"A": 1}], fail="Invalid record set")
         print("Owner authorization, serial, TTL, label and alias checks passed", flush=True)
+        if managed:
+            # The same zone exists under both owners. Switch it without restarting the node.
+            revision, _, _ = change(revision, entries=ZONE+"=bob")
+            contains("www", "A", "192.0.2.2", "+tcp")
+            revision, _, _ = change(revision)
+            print("Admin switched the live authority to Bob and back to Alice", flush=True)
         contains("wWw", "A", "60 IN A 192.0.2.1")
         contains("www", "TXT", '"hello"', "+tcp")
         contains("", "NS", "ns2.example.test.")
@@ -198,6 +214,8 @@ def exercise(tmp, app, prefix, sdk):
         contains("www.team", "A", "120 IN A 192.0.2.2", "+tcp")
         contains("www.team", "A", "120 IN A 192.0.2.2")
         print("Longest matching zone won on both transports", flush=True)
+        if managed:
+            check(not change(revision, enabled=False)[1], "Admin could not disable DNS")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind(("127.0.0.1", port))
     with socket.socket() as stream:
@@ -229,7 +247,9 @@ def check_tcp(port):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or not shutil.which("dig"):
-        sys.exit("usage: python3 tests/integration.py PSIDE_BUILD STAGED_PREFIX SDK (requires dig)")
+    managed = sys.argv[1:2] == ["--admin"]
+    paths = sys.argv[2:] if managed else sys.argv[1:]
+    if len(paths) != 3 or not shutil.which("dig"):
+        sys.exit("usage: python3 tests/integration.py [--admin] PSIDE_BUILD STAGED_PREFIX SDK (requires dig)")
     with tempfile.TemporaryDirectory(prefix="dns-", dir="/tmp") as folder:
-        exercise(Path(folder), *(Path(f).resolve() for f in sys.argv[1:]))
+        exercise(Path(folder), *(Path(f).resolve() for f in paths), managed=managed)

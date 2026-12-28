@@ -26,13 +26,44 @@ def install(src):
     for trigger, extra in [
         ("use psinode::options::", "mod dns;\n\n"),
         ("                if settings.packages.is_none() {",
-         "                dns::register(&mut subsystems, settings.packages.is_some(), options.insecure_test_mode)?;\n")
+         "                dns::register(&mut subsystems, settings.packages.is_some(), options.insecure_test_mode, &startup.root)?;\n")
     ]:
         if text.count(trigger) != 1:
             raise SystemExit(f"Unexpected psinode-rs entry point at {main}")
         text = text.replace(trigger, extra + trigger)
     main.write_text(text)
-    shutil.copyfile(Path(__file__).with_name("dns.rs"), src / "dns.rs")
+    for path in ["dns.rs", "dns_manager.rs"]:
+        shutil.copyfile(Path(__file__).with_name(path), src / path)
+    http = src.parents[1] / "psinode-http/src"
+    for path in ["host_admin.rs", "admin.html"]:
+        shutil.copyfile(Path(__file__).with_name(path), http / path)
+
+    def before(path, anchor, addition):
+        contents = path.read_text()
+        if contents.count(anchor) != 1:
+            raise SystemExit(f"Unexpected node entry point in {path}")
+        path.write_text(contents.replace(anchor, addition + anchor))
+
+    before(http/"lib.rs", "pub mod handle_request;", "pub mod host_admin;\n")
+    before(http/"lib.rs", "    node.attach_marked_outlet(Arc::new(executor.clone()));",
+           "    let _ = node.config.app_executor.set(Arc::new(executor.clone()));\n")
+    before(http/"lib.rs", "    node.attach_marked_outlet(executor);",
+           "    let _ = node.config.app_executor.set(executor.clone());\n")
+    handle = http / "handle_request.rs"
+    before(handle, "    pub on_shutdown: Option<OnShutdown>,",
+           "    pub app_executor: std::sync::OnceLock<Arc<dyn crate::node::Executor>>,\n")
+    before(handle, "            on_shutdown: None,", "            app_executor: Default::default(),\n")
+    # Require an exact match for the privileged dispatch gate, including its
+    # refusal. Never install a component handler ahead of the admin check.
+    gate = ('        if !self.base.said_admin() {\n'
+            '            send(builder.error(401, "Not authorized"));\n'
+            '            return Ok(());\n'
+            '        }\n\n')
+    contents = handle.read_text()
+    if contents.count(gate) != 1:
+        raise SystemExit("The pinned x-admin check has changed")
+    route = Path(__file__).with_name("route.rs.inc").read_text()
+    handle.write_text(contents.replace(gate, gate + route))
 
 
 def build():

@@ -70,7 +70,8 @@ const schemas = await generateBindingSchemas(driver.tools.schema(raw), ["x-dns"]
 const schema = JSON.parse(new TextDecoder().decode(schemas.get("x-dns")));
 if (Object.keys(schema.actions).join(",") !== "answer")
   throw Error("Expected the host-only DNS action");
-const info = encode({ flags: ["isPrivileged"], server: null, schema });
+// XAdmin treats an absent HTTP server as an optional string, not a null value.
+const info = encode({ flags: ["isPrivileged"], schema });
 const metadata = new Map([["service.schema.json", info]]);
 const code = driver.tools.finish(await optimizeService(await driver.service("x-dns"), driver.optLevel));
 const wasm = embedSchemas(code, metadata);

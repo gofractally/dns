@@ -1,6 +1,6 @@
 # Node build inputs
 
-Use the [Psibase checkout pinned for this app](https://github.com/gofractally/psibase/tree/becb3265e6d1c9854b3ae8d80a005c6088356b3d). The [build script](build.py) checks the node and PSIO commits and works in a temporary local clone. Only the `psinode-rs` entry point in that clone gains a module declaration and a call to register the [DNS subsystem](dns.rs). No consensus changes or new socket imports into Wasm are required.
+Use the [Psibase checkout pinned for this app](https://github.com/gofractally/psibase/tree/becb3265e6d1c9854b3ae8d80a005c6088356b3d). The [build script](build.py) checks the node and PSIO commits and works in a temporary local clone. The temporary clone gains the [DNS subsystem](dns.rs), its [settings manager](dns_manager.rs) and a [host settings renderer](host_admin.rs) in the Rust HTTP crate. The pinned entry points and existing x-admin authorization gate are checked before inserting the [admin route](route.rs.inc). No consensus changes or new socket imports into Wasm are required.
 
 ### Source checkout
 
@@ -33,3 +33,9 @@ cp -R "$out/stock-build/share/psibase" "$PSIBASE_PREFIX/share/"
 ```
 
 Return to the [DNS-enabled node build](../README.md#build-the-dns-enabled-node) to add the local service and node binary to a new staging prefix.
+
+### Admin boundary
+
+The native node registers a trusted settings callback with text labels. The renderer escapes those labels and accepts only an enabled flag, a revision and a bounded list of entries. The operator selects the endpoint independently. The renderer is intentionally limited to these controls. It is a first example of a reusable host interface. It does not load arbitrary package HTML, scripts or a chain UI into the admin origin.
+
+The host component list is under `/native/admin/apps/` on x-admin. Use the dashboard link after login. The route sits behind the existing per-request admin authorization and checks the origin on form changes. A bounded worker handles the callback outside the chain thread. The public editor never receives an admin cookie, token or copy of the local host policy.
