@@ -1,6 +1,6 @@
 use dns_core::{Name, Record, Values};
 use psibase::{AccountName, AccountNumber};
-use psibase_client_plugin::{self as pcp, envelope, host, Error, Result};
+use psibase_client_plugin::{self as pcp, envelope, host, method, Error, MethodNumber, Result};
 use psio::pssz::{BoundedList, BoundedString};
 use psio::to_pssz;
 mod api {
@@ -23,10 +23,15 @@ fn own() -> Result<AccountNumber> {
         .map_err(|_| Error::new("Sign in through Home first"))?
         .number())
 }
-async fn transact(method: &str, data: Vec<u8>) -> Result<String> {
+async fn transact(method: MethodNumber, data: Vec<u8>) -> Result<String> {
     let mut tx = host::transaction();
     tx.add(method, data);
-    Ok(tx.submit().await?.id)
+    Ok(tx
+        .submit()
+        .await?
+        .id
+        .map(psio::to_hex_lower)
+        .unwrap_or_default())
 }
 fn invalid() -> Error {
     Error::new("Check this record’s type and value")
@@ -102,7 +107,7 @@ impl api::ApiHandler for Client {
     ) -> Result<String> {
         let owner = own()?;
         transact(
-            "configure",
+            method!("configure"),
             to_pssz(&(
                 owner,
                 name(zone)?,
@@ -136,13 +141,13 @@ impl api::ApiHandler for Client {
                 .collect::<Result<Vec<_>>>()?,
         );
         transact(
-            "set",
+            method!("set"),
             to_pssz(&(owner, name(zone)?, expected, name(label)?, ttl, records)),
         )
         .await
     }
 }
 pcp::export! {
-    contract: 2, interfaces:[api::api::Tag],tables:[],
+    contract: 4, interfaces:[api::api::Tag],tables:[],
     dispatch: |m: pcp::Incoming| async move {api::api_dispatch(&Client,&m.method,&m.body).await},
 }
