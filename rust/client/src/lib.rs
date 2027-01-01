@@ -148,6 +148,6 @@ impl api::ApiHandler for Client {
     }
 }
 pcp::export! {
-    contract: 4, interfaces:[api::api::Tag],tables:[],
+    contract: 6, interfaces:[api::api::Tag],tables:[],
     dispatch: |m: pcp::Incoming| async move {api::api_dispatch(&Client,&m.method,&m.body).await},
 }
